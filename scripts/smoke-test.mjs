@@ -1153,7 +1153,7 @@ try {
   const aiCheck = await app.evaluate(() => globalThis.folioAi);
   assert.equal(aiCheck.asked.length, 2);
   assert.deepEqual(aiCheck.cancelled, aiCheck.asked, "closing Ask AI left an answer running");
-  assert.equal(await aiPanel.locator(".typing").count(), 0, "a stopped answer still shows as in progress");
+  assert.equal(await aiPanel.locator('.ai-thinking:not([data-phase="idle"])').count(), 0, "a stopped answer still shows as in progress");
   assert.ok(await aiPanel.getByText("Partial answer").isVisible(), "the part already answered was dropped");
   assert.equal(await aiPanel.getByRole("button", { name: "Stop" }).count(), 0, "the panel still thinks an answer is running");
   await aiPanel.getByRole("button", { name: "Close Ask AI" }).click();

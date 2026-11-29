@@ -4,7 +4,7 @@ import { OcrSession } from "../ocr/session/OcrSession";
 import { prepareDocument } from "./document";
 import { extractPage, MAX_PAGE_CHARS } from "./extraction";
 import { passages } from "./passages";
-import { estimatedTokens, planContext } from "./planner";
+import { estimatedTokens, planContext, queryStrategy } from "./planner";
 import { PassageIndex } from "./search";
 
 const signal = () => new AbortController().signal;
@@ -141,6 +141,7 @@ describe("chunking and retrieval", () => {
     expect((await index.search('What do "authentication retries" use?', signal())).map(p => p.page)).toEqual([2, 1]);
     expect((await index.search("国際会議", signal()))[0].page).toBe(4);
     expect((await index.search("العربية", signal()))[0].page).toBe(5);
+    expect(await index.count("authentication", signal())).toEqual({ occurrences: 3, pages: [1, 2, 3] });
   });
 
   it("bounds posting links independently of character count", async () => {
@@ -164,7 +165,7 @@ describe("chunking and retrieval", () => {
 });
 
 describe("context planning", () => {
-  it.each(["chatgpt", "agy", "gemini", "claude", "openrouter", "custom"] as const)("isolates selected passages for %s", async provider => {
+  it.each(["chatgpt", "codex", "agy", "gemini", "claude", "openrouter", "custom"] as const)("isolates selected passages for %s", async provider => {
     const { pdf, getPage } = fixture(["Do not send this", "Selected words"]);
     const result = await plan(pdf, "Explain this", { provider, selection: { page: 2, text: "Selected words" },
       history: [{ role: "user", content: "Earlier question" }, { role: "assistant", content: "Do not send this" }] });
@@ -172,6 +173,14 @@ describe("context planning", () => {
       scope: "selection", evidence: [{ id: "S1", page: 2, text: "Selected words", recognized: false }] },
       messages: [{ role: "user", content: "Explain this" }], notice: undefined });
     expect(getPage).not.toHaveBeenCalled();
+  });
+
+  it("retrieves only the current page and leaves the prior transcript local", async () => {
+    const { pdf, getPage } = fixture(["Private unrelated page", "Current page"]);
+    const result = await plan(pdf, "Explain this", { currentPage: 2, history: [{ role: "user", content: "Private earlier question" }] });
+    expect(result).toMatchObject({ document: { scope: "page", evidence: [{ page: 2 }] }, messages: [{ role: "user", content: "Explain this" }] });
+    expect(getPage.mock.calls).toEqual([[2]]);
+    expect(JSON.stringify(result)).not.toContain("Private");
   });
 
   it("retains the page of each fragment in a multi-page selection", async () => {
@@ -185,22 +194,31 @@ describe("context planning", () => {
     expect(getPage).not.toHaveBeenCalled();
   });
 
+  it("counts normalized literal matches instead of chunk overlaps or partial words", async () => {
+    const { pdf } = fixture(["authentication Authentication authenticated xauthentication", "AUTHENTICATION"]);
+    expect(await plan(pdf, 'How many times is “authentication” mentioned?')).toMatchObject({ answer: expect.stringMatching(/^3 occurrences across 2 pages/) });
+    expect(queryStrategy("What does the authentication system do?")).toEqual({ scope: "targeted" });
+  });
+
   it("uses full coverage for a small summary and explicit broad sampling for a long summary", async () => {
     const small = await plan(fixture(["First page", "Last page"]).pdf, "Summarize this document");
     expect(small).toMatchObject({ document: { scope: "summary", coverage: "full", evidence: [{ page: 1 }, { page: 2 }] } });
     const { pdf } = fixture(Array.from({ length: 100 }, (_, i) => `Page ${i + 1}: ` + " a sentence for this section.".repeat(90)));
     const result = await plan(pdf, "Summarize this entire paper");
     expect(result).toMatchObject({ document: { scope: "summary", coverage: "sampled" }, notice: expect.stringContaining("does not cover every passage") });
+    if (!("document" in result)) throw new Error("Expected a request");
     expect(result.document.evidence[0].page).toBe(1);
     expect(result.document.evidence.at(-1)?.page).toBe(100);
   });
 
-  it("bounds long history and rejects oversized selections", async () => {
+  it("bounds long history and rejects oversized selections and tiny advertised windows", async () => {
     const { pdf } = fixture(["Authentication uses a key."]);
     const result = await plan(pdf, "How does authentication work?", { history: Array<AiMessage>(40).fill({ role: "user", content: "history ".repeat(300) }) });
     expect(result).toMatchObject({ document: { evidence: [{ page: 1 }] } });
+    if (!("document" in result)) throw new Error("Expected a request");
     expect(estimatedTokens({ document: result.document, messages: result.messages })).toBeLessThanOrEqual(4096 - 900 - 1024);
     expect(result.messages.length).toBeLessThan(5);
     await expect(plan(pdf, "Explain", { selection: { text: "界".repeat(10_000), page: 1 } })).rejects.toThrow(/selection won’t fit/);
+    await expect(plan(pdf, "Explain", { contextLength: 1024 })).rejects.toThrow(/context budget/);
   });
 });

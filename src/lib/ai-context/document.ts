@@ -23,17 +23,18 @@ class DocumentIndex {
     });
   }
 
-  update(pdf: PDFDocumentProxy, signal: AbortSignal, onProgress: (done: number, total: number) => void) {
+  update(pdf: PDFDocumentProxy, signal: AbortSignal, onProgress: (done: number, total: number) => void, onlyPage?: number) {
     const job = this.#pending.then(async () => {
       const session = this.session;
-      const total = Math.min(pdf.numPages, MAX_PAGES);
+      const total = onlyPage ? 1 : Math.min(pdf.numPages, MAX_PAGES);
       const pause = timeSlice(signal);
-      // A second pass can recover pages invalidated by OCR during indexing.
+      // Refresh only pages whose OCR array changed. One additional pass catches OCR
+      // that finished during extraction. Later changes are picked up on the next turn.
       for (let pass = 0; pass < 2; pass++) {
         const version = session?.version;
         for (let n = 1; n <= total; n++) {
           signal.throwIfAborted();
-          const page = n;
+          const page = onlyPage ?? n;
           const ocr = session?.pages.get(page);
           const knownSize = this.#limited.get(page) ?? 0;
           if (!this.index.pages.has(page) && this.index.chars + knownSize <= MAX_DOCUMENT_CHARS) {
@@ -59,16 +60,30 @@ class DocumentIndex {
     this.#pending = job.catch(() => {});
     return job;
   }
+
+  async page(pdf: PDFDocumentProxy, page: number, signal: AbortSignal) {
+    if (!this.#limited.has(page)) return this.index;
+    // A page explicitly requested on its own can still fit outside a full index.
+    const index = new PassageIndex();
+    const ocr = this.session?.pages.get(page);
+    try {
+      const data = await extractPage(pdf, page, signal, this.session);
+      if (this.session?.pages.get(page) === ocr) index.replace(page, data);
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
+    return index;
+  }
 }
 
-export async function prepareDocument(pdf: PDFDocumentProxy, signal: AbortSignal, progress: (done: number, total: number) => void) {
+export async function prepareDocument(pdf: PDFDocumentProxy, signal: AbortSignal, progress: (done: number, total: number) => void, page?: number) {
   let document = indexes.get(pdf);
   if (!document) indexes.set(pdf, document = new DocumentIndex(ocrSession(pdf)));
-  await document.update(pdf, signal, progress);
+  await document.update(pdf, signal, progress, page);
   signal.throwIfAborted();
-  const index = document.index;
-  const scope = [...index.pages.values()];
-  const total = pdf.numPages;
+  const index = page ? await document.page(pdf, page, signal) : document.index;
+  const scope = page ? [index.pages.get(page)] : [...index.pages.values()];
+  const total = page ? 1 : pdf.numPages;
   const readable = scope.filter(data => data?.text).length;
   const partial = scope.length < total || scope.some(data => !data || data.incomplete);
   return { index, total, readable, partial };

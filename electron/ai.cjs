@@ -15,6 +15,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { chatRequest, claudePrompt } = require("./ai-prompt.cjs");
 const { validRequest } = require("./ai-request.cjs");
+const { createCodex } = require("./codex.cjs");
 const { createOpenRouter } = require("./openrouter.cjs");
 const { createGemini } = require("./gemini.cjs");
 const { createAgy } = require("./agy.cjs");
@@ -34,6 +35,7 @@ const REFRESH_FAILURES = new Set(["invalid_grant", "invalid_refresh_token", "tok
 
 const dir = () => path.join(app.getPath("userData"), "ai");
 const file = (name) => path.join(dir(), name);
+const codex = createCodex({ directory: dir });
 const openRouter = createOpenRouter({ net, safeStorage, file, writeAtomic });
 const gemini = createGemini({ net, safeStorage, file, writeAtomic });
 const agy = createAgy({
@@ -556,10 +558,12 @@ const MAX_ACTIVE = 2;
 function register(handle, send, { confirmLocal } = {}) {
   if (confirmLocal) confirmLocalAddress = confirmLocal;
   cleanStaleClaudeFolders();
+  codex.cleanStale();
+  handle("folio:ai-codex-status", () => codex.status(true));
   agy.cleanStaleFolders();
   handle("folio:ai-status", async () => {
-    const [chatgpt, claude, agyStatus] = await Promise.all([chatgptStatus(), claudeStatus(), agy.status()]);
-    return { chatgpt, claude, agy: agyStatus, gemini: gemini.status(), openrouter: openRouter.status(), custom: customEndpoint.status() };
+    const [chatgpt, claude, agyStatus, codexStatus] = await Promise.all([chatgptStatus(), claudeStatus(), agy.status(), codex.status()]);
+    return { chatgpt, claude, codex: codexStatus, agy: agyStatus, gemini: gemini.status(), openrouter: openRouter.status(), custom: customEndpoint.status() };
   });
   handle("folio:ai-router-key", async (_event, action, key) => {
     try {
@@ -627,7 +631,7 @@ function register(handle, send, { confirmLocal } = {}) {
     const controller = new AbortController();
     active.set(req.id, controller);
     const emit = (text) => send("folio:ai-event", { id: req.id, type: "delta", text });
-    const ask = { chatgpt: askChatGPT, claude: askClaude, agy: agy.ask, gemini: gemini.ask, openrouter: openRouter.ask, custom: customEndpoint.ask }[req.provider];
+    const ask = { chatgpt: askChatGPT, codex: codex.ask, claude: askClaude, agy: agy.ask, gemini: gemini.ask, openrouter: openRouter.ask, custom: customEndpoint.ask }[req.provider];
     Promise.resolve(ask({ model: req.model, document: req.document, messages: req.messages }, emit, controller.signal))
       .then(() => send("folio:ai-event", { id: req.id, type: "done" }))
       .catch((e) => send("folio:ai-event", controller.signal.aborted ? { id: req.id, type: "done" }

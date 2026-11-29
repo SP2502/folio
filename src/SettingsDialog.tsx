@@ -1,7 +1,8 @@
+import { AiProviderSelect } from "./AiProviderSelect";
 import { clearRecognizedText } from "./recent";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Modal } from "./Dialogs";
-import { AGY_URL, CLAUDE_CODE_URL, PROVIDERS, savedGeminiMode, savedProvider, saveAiPreference, signInChatGPT, subscribeAiPreferences, USAGE_URL, type AiProvider } from "./ai";
+import { AGY_URL, CODEX_URL, CLAUDE_CODE_URL, savedGeminiMode, savedProvider, saveAiPreference, signInChatGPT, subscribeAiPreferences, USAGE_URL, type AiProvider } from "./ai";
 import { OpenRouterSettings } from "./OpenRouterSettings";
 import { GeminiSettings } from "./GeminiSettings";
 import { CustomEndpointSettings } from "./CustomEndpointSettings";
@@ -223,10 +224,9 @@ export function SettingsDialog({ initialSection = "General", theme, onTheme, nig
         {ai && section === "Ask AI" && (
           <section className="settings-section">
             <Row label="Provider">
-              <select aria-label="Ask AI provider" className="ai-provider" value={provider} onChange={event => {
-                const next = event.target.value as AiProvider;
+              <AiProviderSelect label="Ask AI provider" value={provider} onChange={next => {
                 setProvider(next); setError(null); saveAiPreference("folio:ai-provider", next);
-              }}>{Object.entries(PROVIDERS).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>
+              }} />
             </Row>
             {provider === "chatgpt" && <Row
               label="ChatGPT"
@@ -256,6 +256,13 @@ export function SettingsDialog({ initialSection = "General", theme, onTheme, nig
                   : "Claude Code is installed but not signed in. Run claude in a terminal and sign in."}
             >
               <button className="btn ghost" disabled={!aiStatus} onClick={async () => setAiStatus({ ...aiStatus!, claude: await ai!.recheckClaude() })}>Check again</button>
+            </Row>}
+            {provider === "codex" && <Row
+              label="Codex CLI"
+              hint={aiStatus?.codex?.ready ? "Connected through your terminal sign-in." :
+                aiStatus?.codex?.installed ? "Run codex login in your terminal." : <>Install <a href={CODEX_URL} target="_blank" rel="noreferrer">Codex CLI</a>, then sign in.</>}
+            >
+              <button className="btn ghost" disabled={!aiStatus} onClick={async () => setAiStatus({ ...aiStatus!, codex: await ai!.recheckCodex() })}>Check again</button>
             </Row>}
             {provider === "gemini" && <>
               <Row label="Connection">

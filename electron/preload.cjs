@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld("folioDesktop", {
     chatgptModels: () => ipcRenderer.invoke("folio:ai-chatgpt-models"),
     recheckClaude: () => ipcRenderer.invoke("folio:ai-claude-recheck"),
     recheckAgy: () => ipcRenderer.invoke("folio:ai-agy-recheck"),
+    recheckCodex: () => ipcRenderer.invoke("folio:ai-codex-status"),
     openRouterKey: (action, key) => ipcRenderer.invoke("folio:ai-router-key", action, key),
     openRouterModels: () => ipcRenderer.invoke("folio:ai-router-models"),
     geminiKey: (action, key) => ipcRenderer.invoke("folio:ai-gemini-key", action, key),

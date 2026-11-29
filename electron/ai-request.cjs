@@ -1,6 +1,6 @@
-const scopes = new Set(["selection", "targeted", "summary"]);
+const scopes = new Set(["selection", "page", "targeted", "summary"]);
 const coverages = new Set(["full", "sampled", "partial", "relevant"]);
-const providers = new Set(["chatgpt", "claude", "openrouter", "custom", "agy", "gemini"]);
+const providers = new Set(["chatgpt", "codex", "claude", "openrouter", "custom", "agy", "gemini"]);
 const keys = (obj, names) => obj && typeof obj === "object" && Object.keys(obj).length === names.length
   && names.every(name => Object.hasOwn(obj, name));
 const dense = (value, limit) => Array.isArray(value) && value.length <= limit
@@ -10,6 +10,7 @@ function validRequest(req) {
   if (!keys(req, ["id", "provider", "model", "document", "messages"]) || typeof req.id !== "string"
     || !/^[\w-]{1,99}$/.test(req.id) || !providers.has(req.provider) || typeof req.model !== "string"
     || req.model.length > (["agy", "gemini", "openrouter", "custom"].includes(req.provider) ? 256 : 99)) return false;
+  if (req.provider === "codex" && req.model && !/^[\w.][\w.:-]*$/.test(req.model)) return false;
   const { document, messages } = req;
   if (!keys(document, ["name", "totalPages", "scope", "coverage", "evidence"]) || typeof document.name !== "string"
     || document.name.length > 512 || !scopes.has(document.scope) || !coverages.has(document.coverage)
@@ -24,7 +25,8 @@ function validRequest(req) {
       && typeof message.content === "string" && message.content.length > 0 && message.content.length <= 12_000)
     || messages[0].role !== "user" || messages.at(-1).role !== "user" || messages.at(-1).content.length > 4000) return false;
   if (document.scope === "selection" && !document.evidence.length) return false;
-  if (document.scope === "selection" && messages.length !== 1) return false;
+  if ((document.scope === "selection" || document.scope === "page") && messages.length !== 1) return false;
+  if (document.scope === "page" && document.evidence.some(source => source.page !== document.evidence[0].page)) return false;
   return Buffer.byteLength(JSON.stringify(req), "utf8") <= 120_000;
 }
 

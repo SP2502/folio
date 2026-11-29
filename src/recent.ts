@@ -300,6 +300,7 @@ export interface StoredAiMessage {
   context?: { text: string; page: number };
   evidence?: import("./lib/ai-context/planner").EvidenceRegistry;
   notice?: string;
+  scopePage?: number;
 }
 
 export async function getAiHistory(id: string) {

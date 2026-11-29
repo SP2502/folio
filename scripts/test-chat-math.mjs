@@ -128,7 +128,7 @@ $$`);
     ]) {
       const html = render(text);
       assert.equal(mathCount(html), 1);
-      assert.match(html, /<pre><code>Code \\\(literal\\\)/);
+      assert.match(html, /<pre[^>]*><code>Code \\\(literal\\\)/);
     }
   });
 
@@ -186,7 +186,7 @@ $$`);
         assert.equal(normalizeMathDelimiters(text), text);
         const html = render(text);
         assert.equal(mathCount(html), 0);
-        assert.match(html, /<pre><code\b/);
+        assert.match(html, /<pre[^>]*><code\b/);
         assert.match(html, /\\\[x_i\\\] and \$y_i\$/);
         assert.doesNotMatch(html, /<br\b/);
       }
@@ -232,7 +232,7 @@ $$`);
 \mu_m\beta_m
 -
 \frac{\bar d}{a}`);
-    assert.match(pending, /<pre><code/);
+    assert.match(pending, /<pre[^>]*><code/);
     assert.doesNotMatch(pending, /<h[1-6]\b/);
     assert.match(pending, /\\boxed/);
   });

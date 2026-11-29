@@ -156,13 +156,15 @@ Choose **Sign** in the toolbar to add a signature.
 
 ### Ask AI about a document
 
-- **Choose a provider:** use your ChatGPT plan, your Claude subscription through
+- **Choose a provider:** use ChatGPT browser sign-in, your existing Codex CLI session, your Claude subscription through
   [Claude Code](https://claude.com/claude-code), your Google AI / Antigravity subscription through the
   [Antigravity CLI](https://antigravity.google/docs/getting-started) or your own Gemini API key, your own OpenRouter API key, or any OpenAI-compatible endpoint, such as
   another provider's API or a model running on your computer.
 - **Whole-document or passage questions:** open the Ask AI panel from the toolbar, select text and choose **Ask AI**,
   or ask about an existing highlight.
-- **Streaming answers** with clickable page citations that jump back to the source page.
+- **Streaming answers** with inline page citations and supporting passages grouped by page. Select a citation to
+  highlight its passage when Folio can match it exactly, or open the source page when the location is uncertain.
+- **Question scope:** choose the whole document or current page, or attach a passage selected in the PDF.
 - **Copy response** copies a finished AI answer with its Markdown formatting and page citations.
 - **Rendered mathematics:** inline and display LaTeX equations, with wide equations scrolling within the chat panel.
   Supports `\( ... \)`, `\[ ... \]`, `$x$`, and `$$ ... $$`; existing saved answers render too.
@@ -278,6 +280,8 @@ Then pick a provider at the top of the panel:
 - **ChatGPT:** click **Continue with ChatGPT** and sign in in your browser. Questions use your ChatGPT plan (Go, Plus,
   or Pro), and usage counts toward that plan's limits; manage it in
   [ChatGPT settings](https://chatgpt.com/settings/usage). Sign out, or change the default provider, in Folio's **Settings**.
+- **Codex CLI:** use an existing Codex CLI login. If the CLI is signed out, run `codex login` in your terminal,
+  then select **Codex CLI** and click **Check again** in Folio.
 - **Claude:** install [Claude Code](https://claude.com/claude-code), run `claude` once in a terminal, and sign in with
   your Claude account (Pro or Max). Then click **Check again** in Folio. Questions use your Claude subscription.
 - **Gemini:** use either your Google AI / Antigravity subscription through the
@@ -297,7 +301,7 @@ Then pick a provider at the top of the panel:
   and later requests reach only the local addresses you approved. A plain `http://` address is never used to send to the
   internet, even if its name later points there. That server's own terms and billing apply.
 
-Ask AI is available in the desktop app only, not the browser version.
+Ask AI is available in the desktop app only. See the [prototype notes](docs/ask-ai-prototype.md) for review and validation details.
 
 ## Privacy
 
@@ -312,7 +316,7 @@ network requests only to:
   cookies or sign-ins are shared, and every permission is denied; its scripts run while it loads, as in any browser,
   and it's then printed to PDF), and
 - answer a question you ask in **Ask AI**. Only then, the filename, relevant excerpts, and any recent conversation turns
-  used for context go to the provider you chose: OpenAI for ChatGPT, Anthropic through your installed Claude Code,
+  used for context go to the provider you chose: OpenAI for ChatGPT or Codex CLI, Anthropic through your installed Claude Code,
   Google for Gemini (directly or through your installed Antigravity CLI), OpenRouter and the provider serving your
   chosen OpenRouter model, or the custom endpoint you entered. Their privacy terms apply to that data.
 
@@ -321,7 +325,8 @@ enable or unlock your system key store to connect. For ChatGPT, Folio stores its
 credential protection (Windows data protection, the macOS Keychain, or the Linux secret store; if a Linux desktop has
 no secret store, you sign in again each time Folio starts), and never exposes them to the page. For Claude and Antigravity, Folio runs your own CLI with tools blocked;
 it never sees or stores your Claude or Google account credentials. The question's context is isolated in a temporary folder
-and deleted as soon as the answer finishes. Each document's Ask AI conversation is saved with it on this computer (except for password-protected documents) and
+and deleted as soon as the answer finishes. Codex CLI uses its existing login, receives the question and excerpts on
+standard input, and runs in a temporary working directory with shell tools, web search, and MCP disabled. Each document's Ask AI conversation is saved with it on this computer (except for password-protected documents) and
 is there when you reopen the document; the **+** button in the panel starts over and deletes it.
 
 Stored locally in your user profile (`%APPDATA%\Folio` on Windows, `~/Library/Application Support/Folio` on macOS,
@@ -358,7 +363,7 @@ terminal has `ELECTRON_RUN_AS_NODE=1` set, unset it first.
   custom `app://` protocol with a strict Content Security Policy, runs the page sandboxed with context isolation, opens
   PDFs from the file manager, keeps a single window, downloads links, and handles updates. `webpage.cjs` converts
   webpages to PDF. `ai.cjs` runs Ask AI (ChatGPT
-  sign-in and requests, Antigravity CLI, Gemini, OpenRouter and custom endpoint keys and requests, and Claude Code). Stored credentials stay in the main process.
+  sign-in and requests, Codex CLI, Antigravity CLI, Gemini, OpenRouter and custom endpoint keys and requests, and Claude Code). Stored credentials stay in the main process.
 - `scripts/release.mjs` and `.github/workflows/release-build.yml`: the release pipeline (see
   [CONTRIBUTING.md](CONTRIBUTING.md#releasing)). `scripts/smoke-test.mjs` is the cross-platform smoke test CI runs.
   `scripts/screenshots.mjs` retakes the Ask AI, highlights, and search screenshots at the top of this README (`npm run build`, then `node scripts/screenshots.mjs`).

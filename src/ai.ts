@@ -1,7 +1,7 @@
 // Shared by the Ask AI panel and Settings: the providers' pages, and the ChatGPT sign-in flow.
 import { readSetting, writeSetting } from "./preferences";
 
-export const PROVIDERS = { chatgpt: "ChatGPT", claude: "Claude", gemini: "Gemini", openrouter: "OpenRouter", custom: "Custom endpoint" } as const;
+export const PROVIDERS = { chatgpt: "ChatGPT", codex: "Codex CLI", claude: "Claude", gemini: "Gemini", openrouter: "OpenRouter", custom: "Custom endpoint" } as const;
 export type AiProvider = keyof typeof PROVIDERS;
 export type GeminiMode = "agy" | "api";
 
@@ -32,6 +32,7 @@ export function saveAiPreference(name: string, value: string) {
 
 export const USAGE_URL = "https://chatgpt.com/settings/usage";
 export const CLAUDE_CODE_URL = "https://claude.com/claude-code";
+export const CODEX_URL = "https://developers.openai.com/codex/cli/";
 export const AGY_URL = "https://antigravity.google/docs/getting-started";
 export const GEMINI_KEYS_URL = "https://aistudio.google.com/apikey";
 

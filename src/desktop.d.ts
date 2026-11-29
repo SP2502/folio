@@ -50,6 +50,7 @@ interface AgyStatus {
 }
 
 interface AiStatus {
+  codex?: { installed: boolean; ready: boolean };
   agy?: AgyStatus;
   gemini: { configured: boolean };
   openrouter: { configured: boolean };
@@ -79,6 +80,7 @@ interface FolioAi {
   chatgptWelcomeSeen(): Promise<boolean>;
   chatgptModels(): Promise<{ ok: boolean; models?: { id: string; name: string }[]; error?: string; code?: string }>;
   recheckClaude(): Promise<AiStatus["claude"]>;
+  recheckCodex(): Promise<NonNullable<AiStatus["codex"]>>;
   recheckAgy(): Promise<AgyStatus>;
   openRouterKey(action: "save" | "check" | "remove", key?: string): Promise<{ ok: boolean; configured?: boolean; error?: string }>;
   openRouterModels(): Promise<{ ok: boolean; models?: OpenRouterModel[]; error?: string }>;
@@ -86,7 +88,7 @@ interface FolioAi {
   geminiModels(): Promise<{ ok: boolean; models?: OpenRouterModel[]; error?: string }>;
   customEndpoint(action: "save" | "check" | "remove", input?: { baseUrl: string; key: string }): Promise<{ ok: boolean; status?: CustomEndpointStatus; error?: string }>;
   customModels(): Promise<{ ok: boolean; models?: OpenRouterModel[]; error?: string }>;
-  ask(request: { id: string; provider: "chatgpt" | "claude" | "agy" | "gemini" | "openrouter" | "custom"; model: string; document: import("./lib/ai-context/planner").EvidenceDocument;
+  ask(request: { id: string; provider: "chatgpt" | "codex" | "claude" | "agy" | "gemini" | "openrouter" | "custom"; model: string; document: import("./lib/ai-context/planner").EvidenceDocument;
     messages: AiMessage[] }): Promise<boolean>;
   cancel(id: string): Promise<boolean>;
   onEvent(callback: (event: AiEvent) => void): () => void;

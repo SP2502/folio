@@ -3,11 +3,12 @@ import type { PDFDocumentProxy } from "../../pdf";
 import { ocrSession } from "../ocr/session/OcrSession";
 import { prepareDocument } from "./document";
 import { passages, type Passage } from "./passages";
+import { normalize } from "./search";
 
 export type EvidenceSource = { id: string; page: number; text: string; recognized: boolean };
 export type SelectedPassage = { text: string; page: number };
 type SelectionScope = SelectedPassage & { passages?: SelectedPassage[] };
-export type EvidenceScope = "selection" | "targeted" | "summary";
+export type EvidenceScope = "selection" | "page" | "targeted" | "summary";
 export type EvidenceDocument = {
   name: string;
   totalPages: number;
@@ -15,7 +16,7 @@ export type EvidenceDocument = {
   evidence: EvidenceSource[];
   coverage: "full" | "sampled" | "partial" | "relevant";
 };
-export type EvidenceReference = Pick<EvidenceSource, "id" | "page">;
+export type EvidenceReference = Pick<EvidenceSource, "id" | "page"> & Partial<Pick<EvidenceSource, "text" | "recognized">>;
 export type EvidenceRegistry = { revision: string; sources: EvidenceReference[] };
 export class ContextError extends Error {}
 
@@ -23,7 +24,7 @@ const MAX_SOURCES = 24;
 const MAX_NAME = 512;
 export const MAX_QUESTION = 4_000;
 const MAX_MESSAGE = 12_000;
-const FALLBACK_WINDOW: Record<AiProvider | "agy", number> = { chatgpt: 8192, agy: 8192, gemini: 8192, claude: 8192, openrouter: 8192, custom: 4096 };
+const FALLBACK_WINDOW: Record<AiProvider | "agy", number> = { chatgpt: 8192, codex: 8192, agy: 8192, gemini: 8192, claude: 8192, openrouter: 8192, custom: 4096 };
 
 // JSON escaping and Unicode affect the wire size. This deliberately conservative
 // estimate leaves room for provider wrappers, system instructions and the answer.
@@ -32,11 +33,17 @@ export function estimatedTokens(value: unknown) {
   return 8 + Math.ceil(json.replace(/[^\x00-\x7f]/g, "").length / 3) + json.replace(/[\x00-\x7f]/g, "").length;
 }
 
-function queryStrategy(question: string, selection?: SelectedPassage | null) {
-  if (selection) return "selection";
+export function queryStrategy(question: string, selection?: { text: string; page: number } | null, currentPage?: number) {
+  if (selection) return { scope: "selection" } as const;
+  if (currentPage) return { scope: "page", page: currentPage } as const;
+  const counted = /\b(?:how many times|count (?:the )?(?:occurrences?|mentions?))\b/i.test(question)
+    ? question.match(/["“]([^"”\r\n]{1,240})["”]|['‘]([^'’\r\n]{1,240})['’]/u) : null;
+  if (counted && normalize(counted[1] ?? counted[2])) return { scope: "count", phrase: counted[1] ?? counted[2] } as const;
   const summary = /^(?:please\s+)?(?:(?:summari[sz]e|(?:give me\s+)?(?:an?\s+)?(?:overview|summary)\s+of)\s+(?:(?:(?:this|the)\s+)?(?:entire|whole|full)\b|(?:this|the)\s+(?:document|paper|book|article|report|pdf)\b(?!['’]s\b))|what are the (?:key|main) (?:takeaways|points)\s*\??\s*$)/i;
-  return summary.test(question.trim()) ? "summary" : "targeted";
+  return { scope: summary.test(question.trim()) ? "summary" : "targeted" } as const;
 }
+
+type Plan = { answer: string; notice?: string } | { document: EvidenceDocument; messages: AiMessage[]; notice?: string };
 
 function source(passage: Passage, index: number): EvidenceSource {
   return { id: `S${index + 1}`, page: passage.page, text: passage.text, recognized: passage.recognized };
@@ -52,32 +59,34 @@ export async function planContext(args: {
   pdf: PDFDocumentProxy;
   name: string;
   provider: AiProvider | "agy";
+  contextLength?: number | null;
   history: AiMessage[];
   question: string;
   selection?: SelectionScope | null;
+  currentPage?: number;
   signal: AbortSignal;
   progress: (done: number, total: number) => void;
-}) {
-  const { pdf, name, provider, history, question, selection, signal, progress } = args;
+}): Promise<Plan> {
+  const { pdf, name, provider, contextLength, history, question, selection, currentPage, signal, progress } = args;
   signal.throwIfAborted();
-  const strategy = queryStrategy(question, selection);
+  const strategy = queryStrategy(question, selection, currentPage);
   const latest: AiMessage = { role: "user", content: question };
-  const window = FALLBACK_WINDOW[provider];
+  const window = Math.min(32_768, contextLength && contextLength > 0 ? contextLength : FALLBACK_WINDOW[provider]);
   const budget = window - 900 - Math.min(1800, Math.floor(window / 4));
   if (question.length > MAX_QUESTION) throw new ContextError("Shorten your question to 4,000 characters or fewer.");
   const messages = [latest];
   const document: EvidenceDocument = {
     name: name.slice(0, MAX_NAME), totalPages: pdf.numPages,
-    scope: strategy,
+    scope: strategy.scope === "count" ? "targeted" : strategy.scope,
     coverage: "full", evidence: [],
   };
   const notices: string[] = [];
-  if (estimatedTokens({ document, messages }) > budget) {
+  if (strategy.scope !== "count" && estimatedTokens({ document, messages }) > budget) {
     throw new ContextError("This question exceeds the model’s context budget. Try a shorter question or another model.");
   }
   let candidates: Passage[];
   let exhaustive = false;
-  if (strategy === "selection" && selection) {
+  if (strategy.scope === "selection" && selection) {
     // Never index or inspect another page for this scope.
     const session = ocrSession(pdf);
     const selected = selection.passages ?? [selection];
@@ -90,7 +99,8 @@ export async function planContext(args: {
     });
     exhaustive = true;
   } else {
-    const { index, total, readable, partial } = await prepareDocument(pdf, signal, progress);
+    const page = strategy.scope === "page" ? strategy.page : undefined;
+    const { index, total, readable, partial } = await prepareDocument(pdf, signal, progress, page);
     if (partial) notices.push("Some pages or parts of pages could not be searched.");
     if (readable < total) notices.push(`Searchable text was available on ${readable} of ${total} ${total === 1 ? "page" : "pages"}.`);
     if (partial || readable < total) document.coverage = "partial";
@@ -100,8 +110,16 @@ export async function planContext(args: {
       document.coverage = "partial";
       notices.push("Recognized text changed while preparing this question. Ask again for the latest text.");
     };
-    if (strategy === "summary") {
-      const pages = [...index.pages.keys()].sort((a, b) => a - b);
+    if (strategy.scope === "count") {
+      const { occurrences, pages } = await index.count(strategy.phrase, signal);
+      checkOcr();
+      return {
+        answer: `${occurrences} ${occurrences === 1 ? "occurrence" : "occurrences"} across ${pages.length} ${pages.length === 1 ? "page" : "pages"} of available text. Counts are case-insensitive and do not span pages.`,
+        notice: notices.join(" ") || undefined,
+      };
+    }
+    if (strategy.scope === "summary" || page) {
+      const pages = page ? [page] : [...index.pages.keys()].sort((a, b) => a - b);
       candidates = pages.flatMap(number => {
         const data = index.pages.get(number);
         return data?.entries.map(({ passage }) => ({
@@ -125,9 +143,9 @@ export async function planContext(args: {
   let left = budget - baseCost;
   const hadEvidence = candidates.length > 0;
   if (exhaustive && (candidates.length > MAX_SOURCES || candidates.reduce((sum, candidate) => sum + costOf(candidate), 0) > left)) {
-    if (strategy === "selection") throw new ContextError("This selection won’t fit in the model’s context. Select a shorter passage or choose another model.");
+    if (strategy.scope === "selection") throw new ContextError("This selection won’t fit in the model’s context. Select a shorter passage or choose another model.");
     if (document.coverage === "full") document.coverage = "sampled";
-    notices.push("This summary samples passages across the document. It does not cover every passage.");
+    notices.push(strategy.scope === "page" ? "This answer uses excerpts from the current page." : "This summary samples passages across the document. It does not cover every passage.");
     for (let count = Math.min(MAX_SOURCES, candidates.length); count >= 1; count--) {
       const sampled = sample(candidates, count);
       if (sampled.reduce((sum, candidate) => sum + costOf(candidate), 0) <= left) {
@@ -156,8 +174,9 @@ export async function planContext(args: {
   if ((hadEvidence || selection) && !document.evidence.length) {
     throw new ContextError("The available passage won’t fit in the model’s context. Try a shorter question or choose another model.");
   }
-  // Earlier replies may quote pages outside the selection.
-  if (strategy === "targeted" || strategy === "summary") {
+  // Scoped turns may contain only the selected page or passage. Prior assistant
+  // answers can quote other pages, so keep that transcript on-device for these turns.
+  if (strategy.scope === "targeted" || strategy.scope === "summary") {
     for (const item of history.slice(-12).reverse()) {
       if (!item.content || item.content.length > MAX_MESSAGE) break;
       const prior = { role: item.role, content: item.content };

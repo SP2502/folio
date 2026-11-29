@@ -2,6 +2,7 @@ import { passages, type Passage } from "./passages";
 import type { PageText } from "./extraction";
 
 export const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
+const word = /[\p{L}\p{M}\p{N}]/u;
 const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "word" }) : undefined;
 const unspaced = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 const stop = new Set("a an about are as at be by can did do does for from has how i in is it me of on or that the their this to was were what when where which who why will with would you your".split(" "));
@@ -27,7 +28,7 @@ function* terms(text: string) {
       yield token.slice(0, 48) + "…" + token.slice(-16);
     } else if (!stop.has(token)) {
       yield token;
-      // Lower-weight stems can match related inflections without outranking exact words.
+      // Light English inflection matching. Keep literal operations independent of it.
       const stem = /^conclu(?:d|s)/.test(token) ? "conclu"
         : token.replace(/(?:ations?|ings?|ers?|edly|ed|s)$/u, "");
       if (/^[a-z]+$/.test(token) && stem.length >= 4) yield "~" + stem;
@@ -138,4 +139,26 @@ export class PassageIndex {
     return found;
   }
 
+  async count(phrase: string, signal: AbortSignal) {
+    const needle = normalize(phrase);
+    const pause = timeSlice(signal);
+    if (!needle) return { occurrences: 0, pages: [] };
+    const bounded = !unspaced.test(needle);
+    const first = [...needle][0], last = [...needle].at(-1)!;
+    const matches: { page: number; data: IndexedPage; count: number }[] = [];
+    for (const [page, data] of [...this.pages].sort(([a], [b]) => a - b)) {
+      const text = normalize(data.text);
+      let count = 0;
+      for (let offset = text.indexOf(needle); offset >= 0; offset = text.indexOf(needle, offset + needle.length)) {
+        const before = text.slice(Math.max(0, offset - 2), offset).match(/.$/u)?.[0] ?? "";
+        const after = text.slice(offset + needle.length).match(/^./u)?.[0] ?? "";
+        if (bounded && ((word.test(first) && word.test(before)) || (word.test(last) && word.test(after)))) continue;
+        count++;
+      }
+      if (count) matches.push({ page, data, count });
+      await pause();
+    }
+    const current = matches.filter(({ page, data }) => this.pages.get(page) === data);
+    return { occurrences: current.reduce((sum, match) => sum + match.count, 0), pages: current.map(match => match.page) };
+  }
 }

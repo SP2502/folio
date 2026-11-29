@@ -34,6 +34,8 @@ import { ImageMenu, ImageViewer, type ImageTarget } from "./ImageViewer";
 import { MoreMenu, type MoreItem } from "./MoreMenu";
 import { IS_MAC, keys } from "./platform";
 import { AiPanel, forgetClearedChats, type AiContext } from "./AiPanel";
+import { findSourceRange } from "./aiSourceRange";
+import type { EvidenceReference } from "./lib/ai-context/planner";
 import { ZoomMenu } from "./ZoomMenu";
 import { SearchBar, type FindResult } from "./SearchBar";
 import { AboutDialog, InfoDialog, OpenUrlDialog, PasswordDialog, ShortcutsDialog, parseWebUrl } from "./Dialogs";
@@ -158,6 +160,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   const containerRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<PDFViewer | null>(null);
+  const sourceNavigation = useRef<AbortController | null>(null);
   const busRef = useRef<EventBus | null>(null);
   const linkRef = useRef<PDFLinkService | null>(null);
   const navigationRef = useRef<LinkHistory | null>(null);
@@ -739,6 +742,35 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     if (!v.pdfDocument) return;
     v.currentPageNumber = Math.min(Math.max(1, n), v.pagesCount);
   }, []);
+  const clearSource = useCallback(() => {
+    sourceNavigation.current?.abort();
+    sourceNavigation.current = null;
+    CSS.highlights?.delete("folio-ai-source");
+  }, []);
+  useEffect(() => () => clearSource(), [doc, clearSource]);
+  const goToSource = useCallback(async (source: EvidenceReference) => {
+    clearSource();
+    goTo(source.page);
+    const container = containerRef.current;
+    if (!container || !source.text || !CSS.highlights) return false;
+    const controller = new AbortController();
+    sourceNavigation.current = controller;
+    const locate = () => {
+      const layer = container.querySelector<HTMLElement>('.page[data-page-number="' + source.page + '"] .textLayer');
+      return layer && findSourceRange(layer, source.text!);
+    };
+    let range = locate();
+    for (let attempt = 0; !range && attempt < 24; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 75));
+      if (controller.signal.aborted || viewerRef.current?.currentPageNumber !== source.page) return false;
+      range = locate();
+    }
+    if (!range || controller.signal.aborted) return false;
+    CSS.highlights.set("folio-ai-source", new Highlight(range));
+    const top = range.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    if (top < 40 || top > container.clientHeight - 75) container.scrollTop += top - container.clientHeight * 0.23;
+    return true;
+  }, [clearSource, goTo]);
   const zoom = (steps: number) => {
     const v = viewerRef.current!;
     if (v.pdfDocument) v.updateScale({ steps, drawingDelay: 150, origin: undefined as unknown as number[] });
@@ -1799,13 +1831,15 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
             pdf={doc.pdf}
             docId={doc.sourceId ?? doc.id}
             revision={doc.id}
+            currentPage={page}
             persist={!doc.encrypted}
             docName={doc.name}
             context={aiContext}
             onClearContext={() => setAiContext(null)}
             onGoToPage={goTo}
+            onGoToSource={goToSource}
             onSettings={() => setDialog("ai-settings")}
-            onClose={() => setAiOpen(false)}
+            onClose={() => { clearSource(); setAiOpen(false); }}
           />
         )}
       </div>
