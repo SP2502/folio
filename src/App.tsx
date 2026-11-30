@@ -277,7 +277,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   const [printCopy, setPrintCopy] = useState<{ pdf: PDFDocumentProxy; bytes: Uint8Array; page: number; name: string } | null>(null);
   const preparingPrint = useRef(false);
   useEffect(() => () => { if (printCopy) void printCopy.pdf.loadingTask.destroy(); }, [printCopy]);
-  const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | "url" | "settings" | "ai-settings" | "changelog" | "upgrade" | null>(
+  const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | "url" | "settings" | "changelog" | "upgrade" | null>(
     upgradeNotes.length ? "upgrade" : null);
   // A pasted or dropped link waits in Open from URL, so the user sees where it goes before Folio contacts it.
   const [linkDraft, setLinkDraft] = useState("");
@@ -750,14 +750,19 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   useEffect(() => () => clearSource(), [doc, clearSource]);
   const goToSource = useCallback(async (source: EvidenceReference) => {
     clearSource();
+    const viewer = viewerRef.current;
+    if (!viewer?.pdfDocument || !Number.isSafeInteger(source.page) || source.page < 1 || source.page > viewer.pagesCount) {
+      throw new Error("The cited page is unavailable.");
+    }
     goTo(source.page);
     const container = containerRef.current;
-    if (!container || !source.text || !CSS.highlights) return false;
+    const excerpt = source.text;
+    if (!container || !excerpt || !CSS.highlights) return false;
     const controller = new AbortController();
     sourceNavigation.current = controller;
     const locate = () => {
       const layer = container.querySelector<HTMLElement>('.page[data-page-number="' + source.page + '"] .textLayer');
-      return layer && findSourceRange(layer, source.text!);
+      return layer && findSourceRange(layer, excerpt);
     };
     let range = locate();
     for (let attempt = 0; !range && attempt < 24; attempt++) {
@@ -766,9 +771,24 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       range = locate();
     }
     if (!range || controller.signal.aborted) return false;
+    const firstLine = Array.from(range.getClientRects()).find(rect => rect.width > 0 && rect.height > 0);
+    if (!firstLine) return false;
     CSS.highlights.set("folio-ai-source", new Highlight(range));
-    const top = range.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    const bus = busRef.current;
+    const refreshHighlight = ({ pageNumber }: { pageNumber: number }) => {
+      if (pageNumber !== source.page || controller.signal.aborted) return;
+      const updated = locate();
+      if (updated) CSS.highlights.set("folio-ai-source", new Highlight(updated));
+      else CSS.highlights.delete("folio-ai-source");
+    };
+    bus?.on("textlayerrendered", refreshHighlight);
+    controller.signal.addEventListener("abort", () => bus?.off("textlayerrendered", refreshHighlight), { once: true });
+    const viewport = container.getBoundingClientRect();
+    const top = firstLine.top - viewport.top;
     if (top < 40 || top > container.clientHeight - 75) container.scrollTop += top - container.clientHeight * 0.23;
+    if (firstLine.left < viewport.left || firstLine.left > viewport.right - 48) {
+      container.scrollLeft += firstLine.left - viewport.left - 24;
+    }
     return true;
   }, [clearSource, goTo]);
   const zoom = (steps: number) => {
@@ -1838,7 +1858,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
             onClearContext={() => setAiContext(null)}
             onGoToPage={goTo}
             onGoToSource={goToSource}
-            onSettings={() => setDialog("ai-settings")}
+            onClearSource={clearSource}
             onClose={() => { clearSource(); setAiOpen(false); }}
           />
         )}
@@ -1872,7 +1892,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         onPrint={() => { printPdfBytes(printCopy.bytes); setPrintCopy(null); }} onClose={() => setPrintCopy(null)} />}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
       {dialog === "about" && <AboutDialog onClose={() => setDialog(null)} />}
-      {(dialog === "settings" || dialog === "ai-settings") && <SettingsDialog initialSection={dialog === "ai-settings" ? "Ask AI" : "General"}
+      {dialog === "settings" && <SettingsDialog initialSection="General"
         theme={theme} onTheme={setThemeTo} night={night} onNight={setNightTo}
         scanLanguages={scanLanguages} onScanLanguages={next => {
           setScanLanguages(next);

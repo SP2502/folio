@@ -163,7 +163,7 @@ Choose **Sign** in the toolbar to add a signature.
 - **Whole-document or passage questions:** open the Ask AI panel from the toolbar, select text and choose **Ask AI**,
   or ask about an existing highlight.
 - **Streaming answers** with inline page citations and supporting passages grouped by page. Select a citation to
-  highlight its passage when Folio can match it exactly, or open the source page when the location is uncertain.
+  open its evidence and jump to its PDF page, with a highlight when Folio finds a unique exact match.
 - **Question scope:** choose the whole document or current page, or attach a passage selected in the PDF.
 - **Copy response** copies a finished AI answer with its Markdown formatting and page citations.
 - **Rendered mathematics:** inline and display LaTeX equations, with wide equations scrolling within the chat panel.

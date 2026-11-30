@@ -1,3 +1,4 @@
+import { availableEvidence, evidencePreview } from "./evidence";
 import { describe, expect, it, vi } from "vitest";
 import type { PDFDocumentProxy } from "../../pdf";
 import { OcrSession } from "../ocr/session/OcrSession";
@@ -221,4 +222,17 @@ describe("context planning", () => {
     await expect(plan(pdf, "Explain", { selection: { text: "界".repeat(10_000), page: 1 } })).rejects.toThrow(/selection won’t fit/);
     await expect(plan(pdf, "Explain", { contextLength: 1024 })).rejects.toThrow(/context budget/);
   });
+});
+
+it("selects an exact relevant sentence for the compact preview", () => {
+  const text = "Routine instructions appear in this introductory section.\n\nThe relay shutdown token is CEDAR-74.  A second operator signs the log.";
+  expect(evidencePreview(text, 37, "What is the relay shutdown token?")).toBe("…The relay shutdown token is CEDAR-74.…");
+  expect(text).toContain("section.\n\nThe relay");
+  expect(evidencePreview("  Technical   ID CEDAR-74  ")).toBe("Technical ID CEDAR-74");
+  expect(evidencePreview(undefined)).toBe("");
+});
+
+it("rejects conflicting source IDs and out-of-range evidence pages", () => {
+  const valid = { id: "S3", page: 2, text: "Original excerpt" };
+  expect(availableEvidence([{ id: "S1", page: 1 }, { id: "S1", page: 2 }, { id: "S2", page: 9 }, valid], 2)).toEqual([valid]);
 });

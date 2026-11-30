@@ -1122,7 +1122,7 @@ try {
   });
   const aiPanel = page.getByRole("complementary", { name: "Ask AI" });
   await page.getByRole("button", { name: "Ask AI", exact: true }).click();
-  await aiPanel.getByText("Using Antigravity").waitFor();
+  await aiPanel.getByRole("status").filter({ hasText: "Connected" }).waitFor();
   await aiPanel.getByLabel("Model").selectOption("gemini-4-neon-high");
   await app.evaluate(() => { globalThis.folioAi.reply = "Answered via Antigravity (p. 1)."; globalThis.folioAi.finish = true; });
   await aiPanel.getByRole("textbox").fill("Check Antigravity");

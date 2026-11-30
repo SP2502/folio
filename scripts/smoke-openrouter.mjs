@@ -1,3 +1,4 @@
+import { followAiCitation, openAskAiSettings } from "./reader-page.mjs";
 import assert from "node:assert/strict";
 import { PDFDocument } from "pdf-lib";
 
@@ -48,8 +49,8 @@ export async function checkOpenRouter(app, page) {
     const panel = page.getByRole("complementary", { name: "Ask AI" });
     const provider = panel.getByRole("combobox", { name: "AI provider" });
     await provider.selectOption("openrouter");
-    await panel.getByRole("button", { name: "Open Ask AI settings" }).click();
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    await panel.getByRole("heading", { name: "Connect OpenRouter" }).waitFor({ timeout: 60_000 });
+    const settings = await openAskAiSettings(page, "openrouter");
     assert.equal(await settings.getByRole("button", { name: "Ask AI", exact: true }).getAttribute("aria-current"), "page");
     assert.deepEqual(await app.evaluate(() => globalThis.routerTest.calls), []);
     await settings.getByLabel("API key", { exact: true }).fill("fixture-only-openrouter-key");
@@ -64,9 +65,7 @@ export async function checkOpenRouter(app, page) {
     const reference = panel.getByRole("button", { name: "[S1 · p. 171]" });
     await reference.waitFor({ timeout: 60_000 });
     await panel.getByText(/Searchable text was available on 171 of 172 pages/).waitFor();
-    await reference.focus();
-    await reference.press("Enter");
-    await page.waitForFunction(() => document.querySelector('[aria-label="Page number"]').value === "171");
+    await followAiCitation(page, panel, "[S1 · p. 171]", 171);
     assert.equal(await panel.getByRole("button", { name: /S99|p\. 1\)/ }).count(), 0);
     const request = await app.evaluate(() => globalThis.routerTest.request);
     assert.equal(request.model, "sample/reader");
@@ -84,7 +83,7 @@ export async function checkOpenRouter(app, page) {
     await provider.selectOption("claude");
     await provider.selectOption("openrouter");
     await panel.getByText("What is the quasar relay shutdown code?").waitFor();
-    await panel.getByRole("button", { name: "sample/reader", exact: true }).click();
+    await openAskAiSettings(page, "openrouter");
     await settings.getByRole("button", { name: "Change model" }).click();
     await filter.fill("custom/private");
     await settings.getByRole("button", { name: "Use custom/private" }).click();

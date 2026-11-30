@@ -20,3 +20,24 @@ export function readerPage(window) {
     waitForTimeout: window.waitForTimeout.bind(window), waitForEvent: window.waitForEvent.bind(window),
   };
 }
+
+export async function openAskAiSettings(page, provider) {
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: /Settings/ }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Ask AI", exact: true }).click();
+  const choice = settings.getByRole("combobox", { name: "Ask AI provider" });
+  if (await choice.inputValue() !== provider) await choice.selectOption(provider);
+  return settings;
+}
+
+export async function followAiCitation(page, panel, name, pageNumber) {
+  const reference = panel.getByRole("button", { name, exact: true });
+  await reference.press("Enter");
+  const evidence = panel.getByRole("region", { name: "Supporting evidence" });
+  const passage = evidence.locator("[data-active]");
+  await passage.getByRole("button", { name: "View in document" }).waitFor();
+  await page.waitForFunction(number => document.querySelector('[aria-label="Page number"]').value === number, String(pageNumber));
+  await evidence.getByRole("button", { name: "Back to conversation" }).press("Escape");
+  await page.waitForFunction(label => document.activeElement?.getAttribute("aria-label") === label, name);
+}

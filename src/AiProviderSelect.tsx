@@ -7,15 +7,17 @@ const groups = [
   { label: "API connections", options: ["openrouter", "custom"] },
 ] as const;
 
-export function AiProviderSelect({ label, value, disabled, onChange }: {
-  label: string; value: AiProvider; disabled?: boolean; onChange: (provider: AiProvider) => void;
+export function AiProviderSelect({ label, value, availability, disabled, onChange }: {
+  label: string; value: AiProvider; availability?: Partial<Record<AiProvider, string>>; disabled?: boolean; onChange: (provider: AiProvider) => void;
 }) {
   return (
     <span className="ai-provider-picker">
       <select className="ai-provider" aria-label={label} value={value} disabled={disabled}
         onChange={event => onChange(event.target.value as AiProvider)}>
         {groups.map(group => <optgroup key={group.label} label={group.label}>
-          {group.options.map(id => <option key={id} value={id}>{PROVIDERS[id]}</option>)}
+          {group.options.map(id => <option key={id} value={id}>
+            {id !== value && availability?.[id] ? PROVIDERS[id] + " · " + availability[id] : PROVIDERS[id]}
+          </option>)}
         </optgroup>)}
       </select>
       <Icon name="chevronDown" size={14} />

@@ -9,7 +9,7 @@ const stop = new Set("a an about are as at be by can did do does for from has ho
 // Equal scores should not crowd out later pages in a long document.
 const pageOrder = (page: number) => Math.imul(page, 2_654_435_761) >>> 0;
 
-function* terms(text: string) {
+export function* terms(text: string) {
   for (const match of normalize(text).matchAll(/[\p{L}\p{M}\p{N}]+/gu)) {
     const token = match[0];
     if (unspaced.test(token)) {

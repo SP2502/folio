@@ -1,41 +1,60 @@
-export function findSourceRange(layer: HTMLElement, excerpt: string) {
-  const normalize = (str: string) => str.normalize("NFKC").replace(/\s+/gu, " ").trim();
-  const needle = normalize(excerpt);
-  if (!needle || needle.length < 20) return null;
+const word = /[\p{L}\p{M}\p{N}]/u;
+const whitespace = /\s/u;
 
-  const segments: { node: Text; offsets: number[]; start: number; end: number }[] = [];
+export function findSourceRange(layer: HTMLElement, excerpt: string) {
+  let needle = "";
+  const excerptSpaces = new Set<number>();
+  for (const character of excerpt.normalize("NFKC").trim()) {
+    if (whitespace.test(character)) excerptSpaces.add(needle.length);
+    else needle += character;
+  }
+  if (needle.length < 12) return null;
+
   let text = "";
+  const spaces = new Set<number>();
+  const spanBreaks = new Set<number>();
+  const points: { node: Text; start: number; end: number }[] = [];
   const walker = layer.ownerDocument.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-    if (!node.data.trim()) continue;
-    if (text && !text.endsWith(" ") && (node.parentElement?.previousElementSibling?.tagName === "BR" || /^\s/u.test(node.data))) text += " ";
-    const start = text.length;
-    const offsets: number[] = [];
-    let offset = 0;
-    for (const character of node.data) {
-      const part = character.normalize("NFKC");
-      for (const item of part) {
-        if (/\s/u.test(item)) {
-          if (text && !text.endsWith(" ")) { offsets.push(offset); text += " "; }
-        } else {
-          for (let unit = 0; unit < item.length; unit++) offsets.push(offset);
-          text += item;
+    if (text) spanBreaks.add(text.length);
+    if (node.parentElement?.previousElementSibling?.tagName === "BR") spaces.add(text.length);
+    for (const part of node.data.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
+      const chunk = part[0].normalize("NFKC");
+      for (let i = 0; i < chunk.length; i++) {
+        if (whitespace.test(chunk[i])) spaces.add(text.length);
+        else {
+          text += chunk[i];
+          points.push({ node, start: part.index, end: part.index + part[0].length });
         }
       }
-      offset += character.length;
     }
-    segments.push({ node, offsets, start, end: text.length });
   }
-  const start = text.indexOf(needle);
-  if (start < 0 || text.indexOf(needle, start + 1) >= 0) return null;
-  const end = start + needle.length - 1;
-  const first = segments.find(segment => start >= segment.start && start < segment.end);
-  const last = segments.find(segment => end >= segment.start && end < segment.end);
-  if (!first || !last) return null;
+
+  let match = -1;
+  for (let start = text.indexOf(needle); start >= 0; start = text.indexOf(needle, start + 1)) {
+    const end = start + needle.length;
+    if ((start && word.test(text[start - 1]) && word.test(text[start]) && !spaces.has(start) && !spanBreaks.has(start))
+      || (end < text.length && word.test(text[end - 1]) && word.test(text[end]) && !spaces.has(end) && !spanBreaks.has(end))) continue;
+    // Extraction can infer a space between separate PDF text spans. Within a
+    // span, require the exact word spacing as well as the original characters.
+    let exact = true;
+    for (let i = 1; i < needle.length; i++) {
+      const gap = start + i;
+      if (spaces.has(gap) ? !excerptSpaces.has(i) : excerptSpaces.has(i) && !spanBreaks.has(gap)) {
+        exact = false;
+        break;
+      }
+    }
+    if (!exact) continue;
+    if (match >= 0) return null;
+    match = start;
+  }
+
+  if (match < 0) return null;
+  const first = points[match];
+  const last = points[match + needle.length - 1];
   const range = layer.ownerDocument.createRange();
-  range.setStart(first.node, first.offsets[start - first.start]);
-  const lastOffset = last.offsets[end - last.start];
-  const nextOffset = last.offsets.slice(end - last.start + 1).find(offset => offset > lastOffset) ?? last.node.length;
-  range.setEnd(last.node, nextOffset);
+  range.setStart(first.node, first.start);
+  range.setEnd(last.node, last.end);
   return range;
 }

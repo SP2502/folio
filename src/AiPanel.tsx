@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons";
 import { copyText } from "./clipboard";
@@ -8,7 +8,8 @@ import { ContextError, MAX_QUESTION, planContext, queryStrategy, type EvidenceRe
 import { AGY_URL, CLAUDE_CODE_URL, CODEX_URL, savedGeminiMode, savedProvider, saveAiPreference, signInChatGPT, subscribeAiPreferences, USAGE_URL } from "./ai";
 import { Modal } from "./Dialogs";
 import { AiProviderSelect } from "./AiProviderSelect";
-import { AiSources } from "./AiSources";
+import { AiEvidence, AiSources } from "./AiSources";
+import { availableEvidence } from "./lib/ai-context/evidence";
 import { AiThinking, AI_THINKING_DONE_MS, type AiThinkingPhase } from "./AiThinking";
 import { useAiWidth } from "./useAiWidth";
 import { readSetting } from "./preferences";
@@ -67,6 +68,8 @@ function CopyResponse({ text }: { text: string }) {
   );
 }
 
+const listDistance = (list: HTMLElement) => list.scrollHeight - list.scrollTop - list.clientHeight;
+
 // Failed and empty answers aren't kept.
 const storedMessages = (messages: Message[]) =>
   messages.filter((m) => !m.error && m.content).map(({ error: _error, ...message }) => message);
@@ -108,11 +111,11 @@ interface Props {
   onClearContext: () => void;
   onGoToPage: (n: number) => void;
   onGoToSource: (source: EvidenceReference) => Promise<boolean>;
-  onSettings: () => void;
+  onClearSource: () => void;
   onClose: () => void;
 }
 
-export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, context, onClearContext, onGoToPage, onGoToSource, onSettings, onClose }: Props) {
+export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, context, onClearContext, onGoToPage, onGoToSource, onClearSource, onClose }: Props) {
   const ai = window.folioDesktop?.ai;
   const [status, setStatus] = useState<AiStatus | null>(null);
   const provider = useSyncExternalStore(subscribeAiPreferences, savedProvider);
@@ -130,7 +133,10 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
   const [pageOnly, setPageOnly] = useState(false);
   const [showLatest, setShowLatest] = useState(false);
   const [completed, setCompleted] = useState(false);
-  const [activeSource, setActiveSource] = useState<{ turn: number; id: string; status: string }>();
+  const [evidenceView, setEvidenceView] = useState<{ turn: number; page: number; id?: string }>();
+  const [sourceFeedback, setSourceFeedback] = useState<{ id: string; message: string }>();
+  const returnToConversation = useRef<{ top: number; follow: boolean; origin: HTMLElement | null }>(null);
+  const showingEvidence = !!evidenceView;
   const sourceRequest = useRef(0);
   const width = useAiWidth();
   const follow = useRef(true);
@@ -139,6 +145,7 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
   const lastAttempt = useRef("");
   const [busy, setBusy] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [rechecking, setRechecking] = useState<string>();
   const [setupError, setSetupError] = useState<string | null>(null);
   const [confirmNew, setConfirmNew] = useState(false);
   const busyRef = useRef<string | null>(null);
@@ -173,7 +180,15 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
     void ai?.status().then(value => { if (current) setStatus(value); }).catch(() => { if (current) setSetupError("Couldn't check AI connections."); });
     return () => { current = false; };
   }, [ai, keyRevision]);
-  useEffect(() => { if (context) inputRef.current?.focus(); }, [context]);
+  useEffect(() => {
+    if (context) {
+      sourceRequest.current++;
+      returnToConversation.current = null;
+      setSourceFeedback(undefined);
+      setEvidenceView(undefined);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, [context]);
 
   // ChatGPT's model list depends on the signed-in account.
   const chatgptConnected = !!status?.chatgpt.connected;
@@ -228,9 +243,9 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
     if (!content) return;
     const observer = new ResizeObserver(() => {
       const list = listRef.current;
-      if (!list) return;
+      if (!list?.clientHeight) return;
       if (follow.current) jumpToLatest();
-      else setShowLatest(list.scrollHeight - list.scrollTop - list.clientHeight > 50);
+      else setShowLatest(listDistance(list) > 150);
     });
     observer.observe(content);
     return () => observer.disconnect();
@@ -242,14 +257,48 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
     return () => window.clearTimeout(timer);
   }, [completed]);
 
-  const openSource = async (source: EvidenceReference, turn: number) => {
+  useLayoutEffect(() => {
+    if (showingEvidence || !returnToConversation.current) return;
+    const { top, follow: wasFollowing, origin } = returnToConversation.current;
+    returnToConversation.current = null;
+    const list = listRef.current;
+    if (list) list.scrollTop = top;
+    follow.current = wasFollowing && !!list && listDistance(list) <= 50;
+    if (origin?.isConnected) origin.focus({ preventScroll: true });
+    else inputRef.current?.focus({ preventScroll: true });
+  }, [showingEvidence]);
+
+  useEffect(() => {
+    if (!sourceFeedback) return;
+    const timer = window.setTimeout(() => setSourceFeedback(undefined), 6000);
+    return () => window.clearTimeout(timer);
+  }, [sourceFeedback]);
+
+  const browseEvidence = (turn: number, page: number, origin: HTMLElement, id?: string) => {
+    returnToConversation.current = { top: listRef.current?.scrollTop ?? 0, follow: follow.current, origin };
     follow.current = false;
+    setEvidenceView({ turn, page, id });
+  };
+
+  const closeEvidence = () => {
+    sourceRequest.current++;
+    setSourceFeedback(undefined);
+    setEvidenceView(undefined);
+  };
+
+  const viewInDocument = async (source: EvidenceReference) => {
     const request = ++sourceRequest.current;
-    setActiveSource({ turn, id: source.id, status: "Opening page " + source.page + "…" });
-    const found = await onGoToSource(source);
-    if (request === sourceRequest.current) {
-      setActiveSource({ turn, id: source.id, status: found ? "Passage highlighted on page " + source.page
-        : "Opened page " + source.page + ". Exact passage location unavailable." });
+    setEvidenceView(view => view && { ...view, id: source.id });
+    setSourceFeedback(undefined);
+    try {
+      const found = await onGoToSource(source);
+      if (!found && request === sourceRequest.current) {
+        setSourceFeedback({ id: source.id, message: "Exact passage location unavailable on page " + source.page + "." });
+      }
+    } catch {
+      if (request === sourceRequest.current) {
+        setSourceFeedback({ id: source.id, message: "Couldn’t open this passage. Try again." });
+      }
     }
   };
 
@@ -263,6 +312,12 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
     custom: !!status?.custom?.configured && !!model,
   };
   const ready = loaded && connected[askProvider];
+  const connection = !status ? (setupError ? "Unavailable" : "Checking…") : busy ? "Working…"
+    : rechecking === askProvider ? "Checking…" : connected[askProvider] ? "Connected"
+    : askProvider === "codex" ? (status.codex?.installed ? "Sign-in required" : "Unavailable")
+    : askProvider === "claude" ? (status.claude.installed ? "Sign-in required" : "Unavailable")
+    : askProvider === "agy" ? (status.agy?.installed ? "Sign-in required" : "Unavailable")
+    : askProvider === "chatgpt" ? (signingIn ? "Connecting…" : "Sign-in required") : "Disconnected";
 
   // Closing the panel, entering focus mode, or opening another document ends an answer in progress the way Stop does.
   // Otherwise it keeps running unseen, holds one of the two answers allowed at a time, and comes back never finishing.
@@ -293,12 +348,13 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
     busyRef.current = null;
     setBusy(null);
     setMessages(list => list.slice(0, -1));
+    setInput(draft => draft || lastAttempt.current);
   };
 
-  const send = useCallback(async (question: string, previous?: number) => {
+  const send = useCallback(async (question: string, previous?: number, useCurrentPage = pageOnly) => {
     const earlier = previous === undefined ? undefined : messages[previous - 1];
     const selection = earlier ? earlier.context : context ?? undefined;
-    const scopePage = earlier ? earlier.scopePage : pageOnly && !selection ? currentPage : undefined;
+    const scopePage = earlier ? earlier.scopePage : useCurrentPage && !selection ? currentPage : undefined;
     const localCount = queryStrategy(question, selection, scopePage).scope === "count";
     if (!ai || !loaded || !question.trim() || busyRef.current || (!ready && !localCount)) return;
     const turn: Message = { role: "user", content: question.trim(), ...(selection ? { context: selection } : {}),
@@ -312,7 +368,8 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
     stopping.current = false;
     lastAttempt.current = turn.content;
     sourceRequest.current++;
-    setActiveSource(undefined);
+    onClearSource();
+    setSourceFeedback(undefined);
     setCompleted(false);
     setBusy(id);
     follow.current = true;
@@ -339,7 +396,8 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
       }
       setMessages(list => [...list.slice(0, -1), { role: "assistant", content: "",
         evidence: { revision, sources: plan.document.evidence }, notice: plan.notice }]);
-      await ai.ask({ id, provider: askProvider, model, document: plan.document, messages: plan.messages });
+      const started = await ai.ask({ id, provider: askProvider, model, document: plan.document, messages: plan.messages });
+      if (!started) throw new Error("The request did not start.");
     } catch (error) {
       if (busyRef.current !== id) return;
       preparing.current = null;
@@ -351,16 +409,35 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
         message: error instanceof ContextError ? error.message : "Folio couldn't send that question.",
       } }]);
     }
-  }, [ai, pdf, context, currentPage, pageOnly, messages, askProvider, model, docName, revision, onClearContext, ready, loaded]);
+  }, [ai, pdf, context, currentPage, pageOnly, messages, askProvider, model, docName, revision, onClearContext, onClearSource, ready, loaded]);
 
   const signIn = async () => {
     if (!ai) return;
     setSigningIn(true);
     setSetupError(null);
-    const result = await signInChatGPT(ai);
-    setSigningIn(false);
-    setSetupError(result.error);
-    setStatus(result.status);
+    try {
+      const result = await signInChatGPT(ai);
+      setSetupError(result.error);
+      setStatus(result.status);
+    } catch {
+      setSetupError("Couldn’t complete ChatGPT sign-in. Try again.");
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const recheck = async (cli: "codex" | "claude" | "agy") => {
+    if (!ai || rechecking) return;
+    setRechecking(cli);
+    setSetupError(null);
+    try {
+      const next = cli === "codex" ? await ai.recheckCodex() : cli === "claude" ? await ai.recheckClaude() : await ai.recheckAgy();
+      setStatus(previous => previous ? { ...previous, [cli]: next } : previous);
+    } catch {
+      setSetupError("Couldn’t check this provider. Try again.");
+    } finally {
+      setRechecking(undefined);
+    }
   };
 
   const canAsk = ready || queryStrategy(input, context, pageOnly ? currentPage : undefined).scope === "count";
@@ -370,9 +447,23 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
   const phase: AiThinkingPhase = busy ? progress ? "reading" : preparing.current ? "preparing" : hasReply ? "writing" : "waiting"
     : completed && hasReply ? "done" : "idle";
 
+  const registry = evidenceView && messages[evidenceView.turn]?.evidence;
+  const evidenceSources = registry?.revision === revision ? availableEvidence(registry.sources, pdf.numPages) : undefined;
+  const chooseModel = ready && ["chatgpt", "claude", "agy"].includes(askProvider);
+  const unavailable = status ? {
+    codex: status.codex?.installed ? undefined : "Unavailable",
+    claude: status.claude.installed ? undefined : "Unavailable",
+    gemini: geminiMode === "agy" && !status.agy?.installed ? "Unavailable" : undefined,
+  } : undefined;
   return (
-    <aside className="ai-panel" aria-label="Ask AI" style={width.style}>
+    <aside className="ai-panel" aria-label="Ask AI" style={width.style} onKeyDown={event => {
+      if (event.key !== "Escape" || !showingEvidence) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeEvidence();
+    }}>
       <div className="ai-resize" {...width.handle} />
+      <div className="ai-workspace" hidden={showingEvidence}>
       <header className="ai-head">
         <h2 className="ai-title">Ask AI</h2>
         <div className="ai-head-actions">
@@ -390,40 +481,29 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
       </header>
 
       {ai && <div className="ai-toolbar">
-        <AiProviderSelect label="AI provider" value={provider} disabled={!!busy} onChange={next => saveAiPreference("folio:ai-provider", next)} />
-        <span className="ai-connection">{!status ? "Checking…" : connected[askProvider] ? "Connected" : "Setup needed"}</span>
-        <button type="button" className="pill-btn" aria-label="Ask AI settings" title="Ask AI settings" onClick={onSettings}>
-          <Icon name="settings" size={15} />
-        </button>
+        <AiProviderSelect label="AI provider" value={provider} availability={unavailable} disabled={!!busy} onChange={next => {
+          setSetupError(null);
+          saveAiPreference("folio:ai-provider", next);
+        }} />
+        {chooseModel && <select className="ai-toolbar-model" disabled={!!busy} value={model}
+          onChange={event => saveAiPreference(modelKey, event.target.value)} aria-label="Model">
+          {(askProvider === "chatgpt" ? models : askProvider === "agy" ? agyModels : CLAUDE_MODELS).map(m =>
+            <option key={m.id} value={m.id}>{m.name}</option>)}
+        </select>}
+        <span className="ai-connection ai-toolbar-status" role="status" data-connected={connection === "Connected" || undefined}>{connection}</span>
       </div>}
-
-        {ready && (
-          <div className="ai-meta">
-            {askProvider === "codex" ? null : askProvider === "gemini" || askProvider === "openrouter" || askProvider === "custom" ? <button className="link small router-model-link" title={model} onClick={onSettings}>{model}</button> :
-            <select value={model} onChange={(e) => saveAiPreference(modelKey, e.target.value)} aria-label="Model">
-              {(askProvider === "chatgpt" ? models : askProvider === "agy" ? agyModels : CLAUDE_MODELS).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-            </select>}
-            {askProvider === "chatgpt" ? (
-              <span>Using ChatGPT plan · <a href={USAGE_URL} target="_blank" rel="noreferrer">Manage usage</a></span>
-            ) : askProvider === "codex" ? <span>Using terminal sign-in</span> : askProvider === "agy" ? <span>Using Antigravity</span> : askProvider === "gemini" ? <span>Billed by Google</span> : askProvider === "openrouter" ? <span>Billed by OpenRouter</span> : askProvider === "custom" ? (
-              <span title={status?.custom.baseUrl}>Sent to {status?.custom.configured ? new URL(status.custom.baseUrl).host : "your endpoint"}</span>
-            ) : (
-              <span>{status?.claude.subscription ? "Using your Claude subscription via Claude Code" : "Using Claude Code"}</span>
-            )}
-          </div>
-        )}
 
       <div className="ai-thread">
         <div className="ai-body" ref={listRef} onScroll={event => {
           const list = event.currentTarget;
           follow.current = list.scrollHeight - list.scrollTop - list.clientHeight <= 50;
-          setShowLatest(!follow.current);
+          setShowLatest(listDistance(event.currentTarget) > 150);
         }}>
           <div className="ai-conversation" ref={conversation}>
         {!ai ? (
           <div className="ai-card"><p>Ask AI is available in the Folio desktop app.</p></div>
         ) : !status ? (
-          <p className="ai-checking">Checking connections…</p>
+          !setupError && <p className="ai-checking">Checking connections…</p>
         ) : provider === "chatgpt" && !chatgptConnected ? (
           <div className="ai-card">
             <h3>Use your ChatGPT plan</h3>
@@ -441,7 +521,7 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
             <p>{status.codex?.installed ? "Run codex login in your terminal, then check again." : "Install Codex CLI and sign in once in your terminal."}</p>
             <div className="ai-card-actions">
               <a className="btn ghost" href={CODEX_URL} target="_blank" rel="noreferrer">Setup guide</a>
-              <button className="btn primary" onClick={async () => setStatus({ ...status, codex: await ai.recheckCodex() })}>Check again</button>
+              <button className="btn primary" disabled={!!rechecking} onClick={() => void recheck("codex")}>Check again</button>
             </div>
           </div>
         ) : provider === "claude" && !(status.claude.installed && status.claude.loggedIn) ? (
@@ -454,7 +534,7 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
             )}
             <div className="ai-card-actions">
               {!status.claude.installed && <a className="btn ghost" href={CLAUDE_CODE_URL} target="_blank" rel="noreferrer">Get Claude Code</a>}
-              <button className="btn primary" onClick={async () => setStatus({ ...status, claude: await ai.recheckClaude() })}>Check again</button>
+              <button className="btn primary" disabled={!!rechecking} onClick={() => void recheck("claude")}>Check again</button>
             </div>
             <p className="fine">Folio never sees your Claude password or tokens. When you ask, it sends your question and the document's text to Anthropic through Claude Code.</p>
           </div>
@@ -468,31 +548,28 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
             )}
             <div className="ai-card-actions">
               {!status.agy?.installed && <a className="btn ghost" href={AGY_URL} target="_blank" rel="noreferrer">Get Antigravity</a>}
-              <button className="btn primary" onClick={async () => setStatus({ ...status, agy: await ai.recheckAgy() })}>Check again</button>
+              <button className="btn primary" disabled={!!rechecking} onClick={() => void recheck("agy")}>Check again</button>
             </div>
-            <button className="link small" onClick={() => { saveAiPreference("folio:ai-gemini-mode", "api"); onSettings(); }}>Or use a Gemini API key</button>
+            <p className="fine">For an API key instead, open the main menu (…) and choose Settings → Ask AI.</p>
             <p className="fine">Folio never sees your Google password or tokens. When you ask, it sends your question and the document's text through the Antigravity CLI with tools blocked.</p>
           </div>
         ) : askProvider === "gemini" && !connected.gemini ? (
           <div className="ai-card">
             <h3>Connect Gemini API</h3>
             <p>{status.gemini?.configured ? "Choose a model for your questions." : "Use your own Gemini API key and choose a model in Settings."}</p>
-            <div className="ai-card-actions">
-              <button className="btn primary" onClick={onSettings}>Open Ask AI settings</button>
-            </div>
-            <button className="link small" onClick={() => saveAiPreference("folio:ai-gemini-mode", "agy")}>Or use your Antigravity subscription</button>
+            <p className="fine">In the main menu (…), choose Settings → Ask AI.</p>
           </div>
         ) : provider === "openrouter" && !connected.openrouter ? (
           <div className="ai-card">
             <h3>Connect OpenRouter</h3>
             <p>{status.openrouter?.configured ? "Choose a model for your questions." : "Use your own API key and choose a model in Settings."}</p>
-            <button className="btn primary" onClick={onSettings}>Open Ask AI settings</button>
+            <p className="fine">In the main menu (…), choose Settings → Ask AI.</p>
           </div>
         ) : provider === "custom" && !connected.custom ? (
           <div className="ai-card">
             <h3>Connect an endpoint</h3>
             <p>{status.custom?.configured ? "Choose a model for your questions." : "Enter your server's address, an optional key, and a model in Settings."}</p>
-            <button className="btn primary" onClick={onSettings}>Open Ask AI settings</button>
+            <p className="fine">In the main menu (…), choose Settings → Ask AI.</p>
           </div>
         ) : (
           <>
@@ -510,8 +587,14 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
                 <p>Ask anything about <strong>{docName.replace(/\.pdf$/i, "")}</strong>, or select text in the document and choose <em>Ask AI</em>.</p>
                 <div className="suggestions">
                   {(context ? ["Explain this in simple terms", "Why does this matter?", "Summarize this passage"]
-                    : ["Summarize this document", "What are the key takeaways?", "What questions does this leave open?"]).map((q) => (
-                    <button key={q} className="suggestion" onClick={() => void send(q)}>{q}</button>
+                    : pageOnly ? ["Explain this page", "What are the key points on this page?"]
+                    : ["Summarize this document", "What are the key takeaways?", "Explain the current page"]).map((q) => (
+                    <button key={q} className="suggestion" onClick={() => {
+                      if (q === "Explain the current page") {
+                        setPageOnly(true);
+                        void send(q, undefined, true);
+                      } else void send(q);
+                    }}>{q}</button>
                   ))}
                 </div>
               </div>
@@ -519,7 +602,7 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
           </>
         )}
         {messages.map((m, i) => {
-          const sources = m.evidence && (m.evidence.revision === revision ? m.evidence.sources : []);
+          const sources = m.evidence && (m.evidence.revision === revision ? availableEvidence(m.evidence.sources, pdf.numPages) : []);
           const last = i === messages.length - 1;
           const retry = last && !busy && ready && messages[i - 1]?.role === "user";
           if (m.role === "assistant" && !m.notice && !m.content && !m.error) return null;
@@ -547,18 +630,20 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
                 <>
                   <div className="ai-answer" data-streaming={last && phase === "writing" || undefined}>
                     <Suspense fallback={<p style={{ whiteSpace: "pre-wrap" }}>{m.content}</p>}>
-                      <AiMarkdown text={m.content} onPage={onGoToPage} onSource={source => void openSource(source, i)}
+                      <AiMarkdown text={m.content} onPage={onGoToPage} onSource={(source, origin) => {
+                        browseEvidence(i, source.page, origin, source.id);
+                        void viewInDocument(source);
+                      }}
                         pages={pdf.numPages} sources={sources} />
                     </Suspense>
                   </div>
-                  {!!sources?.length && <AiSources sources={sources} active={activeSource?.turn === i ? activeSource.id : undefined}
-                    onBrowse={() => { follow.current = false; }} onSource={source => void openSource(source, i)} />}
+                  {!!sources?.length && (!busy || !last) && <AiSources sources={sources}
+                    onBrowse={(origin, page) => browseEvidence(i, page ?? Math.min(...sources.map(source => source.page)), origin)} />}
                   {(!busy || !last) && <div className="ai-response-actions">
                     <CopyResponse text={m.content} />
                     {retry && <button className="link small" title="Regenerate response" aria-label="Regenerate response"
                       onClick={() => void send(messages[i - 1].content, i)}><Icon name="redo" size={15} /></button>}
                   </div>}
-                  {activeSource?.turn === i && <p className="ai-checking" role="status">{activeSource.status}</p>}
                 </>
               ) : null}
             </div>
@@ -568,9 +653,6 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
         {setupError && <div className="msg-error"><p>{setupError}</p></div>}
           </div>
         </div>
-        {showLatest && <button className="ai-jump" type="button" onClick={jumpToLatest}>
-          <Icon name="chevronDown" size={14} /> Jump to latest
-        </button>}
       </div>
 
       <footer className="ai-foot">
@@ -578,28 +660,21 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
           aria-valuemin={0} aria-valuenow={progress.done} aria-valuemax={progress.total}>
           Searching document text · {progress.done} / {progress.total} pages
         </p>}
-        <div className="ai-scope-row">
-          <span className="ai-document-name" title={docName}><Icon name="file" size={14} /> <span>{docName}</span></span>
-          {!context && <button type="button" className="ai-scope-toggle" aria-pressed={pageOnly} disabled={!!busy}
-            onClick={() => setPageOnly(!pageOnly)} title="Ask about this page only">
-            {pageOnly ? "Page " + currentPage : "Whole document"}
-          </button>}
-        </div>
-        {context && (
-          <div className="context-chip">
-            <span>p. {context.page}: “{context.text.length > 90 ? context.text.slice(0, 90) + "…" : context.text}”</span>
-            <button onClick={onClearContext} aria-label="Ask about the whole document instead" title="Ask about the whole document instead">
-              <Icon name="close" size={12} />
-            </button>
+        <form className="composer" onSubmit={event => { event.preventDefault(); void send(input); }}>
+          <div className="ai-compose-context">
+            <span className="ai-document-name" title={docName}><Icon name="file" size={14} /><span>{docName}</span></span>
+            {showLatest && <button className="ai-jump" type="button" onClick={jumpToLatest}>
+              <Icon name="chevronDown" size={13} /> Jump to latest
+            </button>}
           </div>
-        )}
-        <form
-          className="composer"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void send(input);
-          }}
-        >
+          {context && (
+            <div className="context-chip">
+              <span>p. {context.page}: “{context.text.length > 90 ? context.text.slice(0, 90) + "…" : context.text}”</span>
+              <button type="button" onClick={onClearContext} aria-label="Remove selected text" title="Remove selected text">
+                <Icon name="close" size={12} />
+              </button>
+            </div>
+          )}
           <textarea
             ref={inputRef}
             value={input}
@@ -616,22 +691,41 @@ export function AiPanel({ pdf, docId, revision, currentPage, persist, docName, c
               }
             }}
           />
-          {busy ? (
-            <button type="button" className="send-btn" onClick={stop} title="Stop" aria-label="Stop">
-              <Icon name="stop" size={15} />
-            </button>
-          ) : (
-            <button type="submit" className="send-btn" disabled={!canAsk || !input.trim()} title="Send (Enter)" aria-label="Send">
-              <Icon name="send" size={16} />
-            </button>
-          )}
+          <div className="ai-compose-actions">
+            <select aria-label="Question scope" value={context ? "selection" : pageOnly ? "page" : "document"} disabled={!!busy}
+              onChange={event => {
+                if (context) onClearContext();
+                setPageOnly(event.target.value === "page");
+              }}>
+              {context && <option value="selection">Selected text</option>}
+              <option value="document">Whole document</option>
+              <option value="page">Current page · {currentPage}</option>
+            </select>
+            {busy ? (
+              <button type="button" className="send-btn" onClick={stop} title="Stop" aria-label="Stop">
+                <Icon name="stop" size={15} />
+              </button>
+            ) : (
+              <button type="submit" className="send-btn" disabled={!canAsk || !input.trim()} title="Send (Enter)" aria-label="Send">
+                <Icon name="send" size={16} />
+              </button>
+            )}
+          </div>
         </form>
-
       </footer>
+      </div>
+      {evidenceView && !!evidenceSources?.length && <AiEvidence sources={evidenceSources} page={evidenceView.page}
+        active={evidenceView.id} docName={docName} question={messages[evidenceView.turn - 1]?.content} feedback={sourceFeedback} onBack={closeEvidence} onClose={onClose}
+        onPage={page => {
+          sourceRequest.current++;
+          setSourceFeedback(undefined);
+          setEvidenceView({ turn: evidenceView.turn, page });
+        }} onSource={source => void viewInDocument(source)} />}
       {confirmNew && createPortal(<NewConversationDialog onCancel={cancelNew} onConfirm={() => {
         setConfirmNew(false);
         setMessages([]);
-        setActiveSource(undefined);
+        onClearSource();
+        setSourceFeedback(undefined);
         jumpToLatest();
         inputRef.current?.focus();
       }} />, document.body)}

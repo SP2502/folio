@@ -1,3 +1,4 @@
+import { followAiCitation, openAskAiSettings } from "./reader-page.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { PDFDocument } from "pdf-lib";
@@ -55,8 +56,7 @@ export async function checkCustomEndpoint(app, page) {
     const provider = panel.getByRole("combobox", { name: "AI provider" });
     await provider.selectOption("custom");
     await panel.getByRole("heading", { name: "Connect an endpoint" }).waitFor();
-    await panel.getByRole("button", { name: "Open Ask AI settings" }).click();
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = await openAskAiSettings(page, "custom");
     // A local address is asked about first. Declining sends nothing.
     await settings.getByLabel("Base URL").fill(`http://${host}/v1/`);
     await settings.getByLabel("API key (optional)").fill("fixture-only-endpoint-key");
@@ -74,11 +74,10 @@ export async function checkCustomEndpoint(app, page) {
     await settings.getByRole("button", { name: /harbor-large/ }).click();
     assert.deepEqual(served.map(s => s.path), ["/v1/models", "/v1/models"]);
     await settings.getByRole("button", { name: "Close" }).click();
-    await panel.getByText(`Sent to ${host}`).waitFor();
+    await panel.getByRole("status").filter({ hasText: "Connected" }).waitFor();
     await panel.getByRole("textbox").fill("When does the ferry leave?");
     await panel.getByRole("button", { name: "Send", exact: true }).click();
-    await panel.getByRole("button", { name: "[S1 · p. 2]" }).click();
-    await page.waitForFunction(() => document.querySelector('[aria-label="Page number"]').value === "2");
+    await followAiCitation(page, panel, "[S1 · p. 2]", 2);
     assert.equal(lastChat.model, "harbor-large");
     assert.equal(lastChat.stream, true);
     assert.equal(JSON.parse(lastChat.messages[1].content).document.evidence[0].page, 2);
@@ -94,7 +93,7 @@ export async function checkCustomEndpoint(app, page) {
     assert.ok(cancelled, "Stop closes the connection");
     hold = false;
     // A typed ID works for servers whose list leaves a model out; later requests aren't asked about again.
-    await panel.getByRole("button", { name: "harbor-large", exact: true }).click();
+    await openAskAiSettings(page, "custom");
     await settings.getByRole("button", { name: "Change model" }).click();
     await filter.fill("harbor:custom-7b");
     await settings.getByRole("button", { name: "Use harbor:custom-7b" }).click();

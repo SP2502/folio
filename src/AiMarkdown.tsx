@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useId, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type ExtraProps } from "react-markdown";
 import remarkMath from "remark-math";
 import remarkBreaks from "remark-breaks";
@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import { copyText } from "./clipboard";
 import rehypeKatex from "rehype-katex";
 import { normalizeMathDelimiters } from "./chatMath";
-import { evidenceSource, sourcesByPage } from "./lib/ai-context/evidence";
+import { evidencePreview, evidenceSource, sourcesByPage } from "./lib/ai-context/evidence";
 import type { EvidenceReference } from "./lib/ai-context/planner";
 import { Icon } from "./icons";
 import "katex/dist/katex.min.css";
@@ -19,11 +19,12 @@ interface MarkdownNode {
   data?: { hProperties: { "data-folio-page": string; "data-folio-sources"?: string } };
 }
 
-const PageReferences = createContext<{ sources?: EvidenceReference[]; pages: number; onPage: (page: number) => void; onSource?: (source: EvidenceReference) => void } | null>(null);
+const PageReferences = createContext<{ sources?: EvidenceReference[]; pages: number; onPage: (page: number) => void; onSource?: (source: EvidenceReference, origin: HTMLButtonElement) => void } | null>(null);
 
-function Citation({ sources, onSource }: { sources: EvidenceReference[]; onSource: (source: EvidenceReference) => void }) {
+function Citation({ sources, onSource }: { sources: EvidenceReference[]; onSource: (source: EvidenceReference, origin: HTMLButtonElement) => void }) {
   const id = useId();
   const popover = useRef<HTMLSpanElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const groups = sourcesByPage(sources);
   const first = groups[0][0];
   const last = groups[groups.length - 1][0];
@@ -32,13 +33,13 @@ function Citation({ sources, onSource }: { sources: EvidenceReference[]; onSourc
     ? "pp. " + first + "–" + last : groups.length + " cited pages";
   if (sources.length === 1) return (
     <span className="ai-citation-group">
-      <button type="button" className="page-ref ai-citation" onClick={() => onSource(source)}
+      <button type="button" className="page-ref ai-citation" onClick={event => onSource(source, event.currentTarget)}
         aria-label={"[" + source.id + " · p. " + first + "]"} aria-describedby={source.text ? id : undefined}>{label}</button>
       {source.text && (
         <span id={id} role="tooltip" className="ai-citation-preview">
           <strong>Page {first}</strong>
-          <span>{source.text.slice(0, 230)}{source.text.length > 230 ? "…" : ""}</span>
-          <small>Open source in document</small>
+          <span>{evidencePreview(source.text, 170)}</span>
+          <small>View supporting passage</small>
         </span>
       )}
     </span>
@@ -46,17 +47,17 @@ function Citation({ sources, onSource }: { sources: EvidenceReference[]; onSourc
 
   return (
     <span className="ai-citation-group">
-      <button type="button" className="page-ref ai-citation" popoverTarget={id}
+      <button type="button" ref={trigger} className="page-ref ai-citation" popoverTarget={id}
         aria-label={groups.length > 1 ? "Citations on " + groups.length + " pages" : sources.length + " passages on page " + first}>
-        {label}<Icon name="chevronDown" size={12} />
+        {label}
       </button>
       <span id={id} ref={popover} className="ai-citation-pages" popover="auto" role="group" aria-label="Cited passages">
         {groups.map(([page, items]) => (
           <span key={page} className="ai-citation-page">
             <strong>Page {page}</strong>
             {items.map((item, index) => (
-              <button type="button" key={item.id} onClick={() => { popover.current?.hidePopover(); onSource(item); }}>
-                <span>{item.text ? item.text.slice(0, 105) + (item.text.length > 105 ? "…" : "") : "View passage " + (index + 1)}</span>
+              <button type="button" key={item.id} onClick={() => { popover.current?.hidePopover(); if (trigger.current) onSource(item, trigger.current); }}>
+                <span>{item.text ? evidencePreview(item.text, 105) : "View passage " + (index + 1)}</span>
                 <Icon name="chevronRight" size={13} />
               </button>
             ))}
@@ -144,7 +145,7 @@ function remarkPageReferences({ sources, pages }: { sources?: EvidenceReference[
 }
 
 export const AiMarkdown = memo(function AiMarkdown({ text, onPage, onSource, sources, pages = Number.MAX_SAFE_INTEGER }: {
-  text: string; onPage: (n: number) => void; onSource?: (source: EvidenceReference) => void; sources?: EvidenceReference[]; pages?: number;
+  text: string; onPage: (n: number) => void; onSource?: (source: EvidenceReference, origin: HTMLButtonElement) => void; sources?: EvidenceReference[]; pages?: number;
 }) {
   return (
     <PageReferences.Provider value={{ sources, pages, onPage, onSource }}>

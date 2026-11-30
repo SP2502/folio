@@ -1,3 +1,4 @@
+import { followAiCitation, openAskAiSettings } from "./reader-page.mjs";
 import assert from "node:assert/strict";
 import { PDFDocument } from "pdf-lib";
 
@@ -51,19 +52,7 @@ export async function checkGemini(app, page) {
     if (!(await panel.count())) await page.getByRole("button", { name: "Ask AI", exact: true }).click();
     const provider = panel.getByRole("combobox", { name: "AI provider" });
     await provider.selectOption("gemini");
-    // Gemini defaults to Antigravity subscription; switch to API key mode through Settings.
-    const agySetup = panel.getByRole("button", { name: "Or use a Gemini API key" });
-    if (await agySetup.count()) {
-      await agySetup.click();
-    } else {
-      await panel.getByText("Using Antigravity").waitFor();
-      await page.getByRole("button", { name: "More" }).click();
-      await page.getByRole("menuitem", { name: /Settings/ }).click();
-    }
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.waitFor();
-    await settings.getByRole("button", { name: "Ask AI", exact: true }).click();
-    assert.equal(await settings.getByRole("button", { name: "Ask AI", exact: true }).getAttribute("aria-current"), "page");
+    const settings = await openAskAiSettings(page, "gemini");
     await settings.getByRole("radio", { name: "Antigravity" }).click();
     await settings.getByRole("button", { name: "Check again" }).waitFor();
     await settings.getByRole("radio", { name: "API key" }).click();
@@ -75,11 +64,10 @@ export async function checkGemini(app, page) {
     await settings.getByRole("button", { name: /Gemini 2\.5 Flash/ }).click();
     assert.deepEqual(await app.evaluate(() => globalThis.geminiTest.calls), ["/v1beta/models", "/v1beta/models"]);
     await settings.getByRole("button", { name: "Close" }).click();
-    await panel.getByText("Billed by Google").waitFor();
+    await panel.getByRole("status").filter({ hasText: "Connected" }).waitFor();
     await panel.getByRole("textbox").fill("When does the comet reach perihelion?");
     await panel.getByRole("button", { name: "Send", exact: true }).click();
-    await panel.getByRole("button", { name: "[S1 · p. 2]" }).click();
-    await page.waitForFunction(() => document.querySelector('[aria-label="Page number"]').value === "2");
+    await followAiCitation(page, panel, "[S1 · p. 2]", 2);
     assert.equal(await panel.getByText("internal thought").count(), 0);
     const request = await app.evaluate(() => globalThis.geminiTest.request);
     assert.equal(JSON.parse(request.contents[0].parts[0].text).document.evidence[0].page, 2);
@@ -93,7 +81,7 @@ export async function checkGemini(app, page) {
     await provider.selectOption("claude");
     await provider.selectOption("gemini");
     await panel.getByText("When does the comet reach perihelion?").waitFor();
-    await panel.getByRole("button", { name: "gemini-2.5-flash", exact: true }).click();
+    await openAskAiSettings(page, "gemini");
     await settings.getByRole("button", { name: "Change model" }).click();
     await filter.fill("gemini-3-flash-preview");
     await settings.getByRole("button", { name: "Use gemini-3-flash-preview" }).click();
